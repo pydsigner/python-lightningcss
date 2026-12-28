@@ -1,6 +1,6 @@
 [package]
 name = "python-lightningcss"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -9,7 +9,7 @@ name = "lightningcss"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.28.2", features = ["extension-module"] }
+pyo3 = { version = "0.28.2", features = ["extension-module", "abi3-py37"] }
 browserslist-rs = "0.19.0"
 lightningcss = { version = "1.0.0-alpha.71", features = ["browserslist", "visitor", "serde", "into_owned"] }
 pythonize = "0.28"
