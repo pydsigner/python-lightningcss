@@ -2,18 +2,111 @@
 A python wrapper for the core CSS transformation functionality of lightningcss.
 """
 
-from typing import NewType
+from __future__ import annotations
 
-ParserFlags = NewType('ParserFlags', int)
+from typing import Any, Callable, Iterable, Mapping, NewType, Sequence, Union
+
+ParserFlags = NewType("ParserFlags", int)
+
+VisitorNode = Any
+VisitorResult = Any
+VisitorCallback = Callable[[VisitorNode], VisitorResult]
+NamedVisitorMap = Mapping[str, Union[VisitorCallback, Mapping[str, VisitorCallback]]]
+
+VisitorDict = Mapping[str, Any]
+VisitorLike = Union["Visitor", VisitorDict, Callable[["VisitorContext"], Union["Visitor", VisitorDict]]]
+
+
+class Visitor:
+    """
+    Base class for visitors. Subclass this and override the visit methods for
+    the node types you want to observe or mutate, then pass an instance to
+    `process_stylesheet()` or `bundle_css()`. Visit types are inferred from the
+    methods and named maps that are present.
+
+    Callbacks receive Lightning CSS AST dictionaries and lists. Returning
+    `None` leaves the node unchanged. Returning a value of the same shape
+    replaces the node. Rules, properties, tokens, selectors, and media queries
+    may also return a list to replace one item with many; an empty list
+    removes the item. Declarations and tokens may return `{"raw": "..."}`.
+    """
+
+    rules: NamedVisitorMap
+    rules_exit: NamedVisitorMap
+    properties: NamedVisitorMap
+    properties_exit: NamedVisitorMap
+    functions: NamedVisitorMap
+    functions_exit: NamedVisitorMap
+    tokens: NamedVisitorMap
+    environment_variables: NamedVisitorMap
+    environment_variables_exit: NamedVisitorMap
+
+    def __init__(self) -> None: ...
+
+    def visit_stylesheet(self, stylesheet: VisitorNode) -> VisitorResult: ...
+    def visit_stylesheet_exit(self, stylesheet: VisitorNode) -> VisitorResult: ...
+    def visit_rule(self, rule: VisitorNode) -> VisitorResult: ...
+    def visit_rule_exit(self, rule: VisitorNode) -> VisitorResult: ...
+    def visit_property(self, property: VisitorNode) -> VisitorResult: ...
+    def visit_property_exit(self, property: VisitorNode) -> VisitorResult: ...
+    def visit_url(self, url: VisitorNode) -> VisitorResult: ...
+    def visit_color(self, color: VisitorNode) -> VisitorResult: ...
+    def visit_image(self, image: VisitorNode) -> VisitorResult: ...
+    def visit_image_exit(self, image: VisitorNode) -> VisitorResult: ...
+    def visit_length(self, length: VisitorNode) -> VisitorResult: ...
+    def visit_angle(self, angle: VisitorNode) -> VisitorResult: ...
+    def visit_ratio(self, ratio: VisitorNode) -> VisitorResult: ...
+    def visit_resolution(self, resolution: VisitorNode) -> VisitorResult: ...
+    def visit_time(self, time: VisitorNode) -> VisitorResult: ...
+    def visit_custom_ident(self, ident: VisitorNode) -> VisitorResult: ...
+    def visit_dashed_ident(self, ident: VisitorNode) -> VisitorResult: ...
+    def visit_media_query(self, query: VisitorNode) -> VisitorResult: ...
+    def visit_media_query_exit(self, query: VisitorNode) -> VisitorResult: ...
+    def visit_supports_condition(self, condition: VisitorNode) -> VisitorResult: ...
+    def visit_supports_condition_exit(self, condition: VisitorNode) -> VisitorResult: ...
+    def visit_selector(self, selector: VisitorNode) -> VisitorResult: ...
+    def visit_token(self, token: VisitorNode) -> VisitorResult: ...
+    def visit_function(self, function: VisitorNode) -> VisitorResult: ...
+    def visit_function_exit(self, function: VisitorNode) -> VisitorResult: ...
+    def visit_variable(self, variable: VisitorNode) -> VisitorResult: ...
+    def visit_variable_exit(self, variable: VisitorNode) -> VisitorResult: ...
+    def visit_environment_variable(self, variable: VisitorNode) -> VisitorResult: ...
+    def visit_environment_variable_exit(self, variable: VisitorNode) -> VisitorResult: ...
+
+
+class VisitorContext:
+    """Context passed to callable visitors. Collects dependencies."""
+
+    visitor: VisitorLike | None
+    dependencies: list[dict[str, str]]
+
+    def __init__(self, visitor: VisitorLike | None = None) -> None: ...
+    def add_dependency(self, dependency: Mapping[str, str]) -> None: ...
+
+
+CustomAtRuleConfig = Mapping[str, str]
+CustomAtRules = Mapping[str, CustomAtRuleConfig]
+
 
 def calc_parser_flags(
     nesting: bool = False,
     custom_media: bool = False,
-    deep_selector_combinator: bool = False
+    deep_selector_combinator: bool = False,
 ) -> ParserFlags:
     """
     Calculates the `parser_flags` argument of `process_stylesheet()` and `bundle_css()`.
     """
+
+
+def compose_visitors(
+    visitors: Sequence[VisitorLike],
+) -> VisitorLike:
+    """
+    Combine multiple visitors into one. The stylesheet is visited in a single
+    pass. If a visitor returns a new value, the other visitors may see it, but
+    the original visitor does not revisit its own replacement.
+    """
+
 
 def process_stylesheet(
     code: str,
@@ -23,7 +116,9 @@ def process_stylesheet(
     parser_flags: ParserFlags = ParserFlags(0),
     unused_symbols: set[str] | None = None,
     browsers_list: list[str] | None = None,
-    minify: bool = True
+    minify: bool = True,
+    visitor: VisitorLike | None = None,
+    custom_at_rules: CustomAtRules | None = None,
 ) -> str:
     """
     Processes the supplied CSS stylesheet and returns as a string.
@@ -44,8 +139,12 @@ def process_stylesheet(
         specified, no prefixing/transpilation will occur.
     :param minify: If True, the final output will be minified. Otherwise, it
         will be pretty-printed.
+    :param visitor: An optional visitor instance, callback dictionary, or
+        callable that receives a `VisitorContext` and returns a visitor.
+    :param custom_at_rules: Optional custom at-rule syntax definitions.
     :return: A string containing a processed CSS stylesheet.
     """
+
 
 def bundle_css(
     path: str,
@@ -54,7 +153,9 @@ def bundle_css(
     parser_flags: ParserFlags = ParserFlags(0),
     unused_symbols: set[str] | None = None,
     browsers_list: list[str] | None = None,
-    minify: bool = True
+    minify: bool = True,
+    visitor: VisitorLike | None = None,
+    custom_at_rules: CustomAtRules | None = None,
 ) -> str:
     """
     Processes the supplied CSS stylesheet file and returns the bundle as a string.
@@ -77,5 +178,8 @@ def bundle_css(
         specified, no prefixing/transpilation will occur.
     :param minify: If True, the final output will be minified. Otherwise, it
         will be pretty-printed.
+    :param visitor: An optional visitor instance, callback dictionary, or
+        callable that receives a `VisitorContext` and returns a visitor.
+    :param custom_at_rules: Optional custom at-rule syntax definitions.
     :return: A string containing the CSS bundle.
     """

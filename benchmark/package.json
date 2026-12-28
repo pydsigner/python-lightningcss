@@ -1,0 +1,8 @@
+{
+  "name": "python-lightningcss-benchmark",
+  "private": true,
+  "description": "Node lightningcss comparison benchmark for python-lightningcss visitors",
+  "dependencies": {
+    "lightningcss": "1.33.0"
+  }
+}

@@ -1,0 +1,19 @@
+environment:
+  node: v26.15.0
+  platform: linux 6.18.68-1-MANJARO x64
+  processor: 12th Gen Intel(R) Core(TM) i7-1270P
+  lightningcss: 1.33.0
+  css_bytes_500: 48065
+  css_bytes_5000: 500568
+  repeats: 30
+  warmup: 5
+
+case                              median_ms    mean_ms     p90_ms  vs_base
+500 rules no visitor                  1.215      1.253      1.384    1.00x
+500 rules length mutate               5.395      5.481      5.853    4.44x
+500 rules rule observe               12.015     12.079     12.179    9.89x
+500 rules property observe           10.639     11.148     11.422    8.75x
+500 rules combined                   33.107     32.994     35.151   27.24x
+5000 rules no visitor                14.349     14.289     14.501    1.00x
+5000 rules length mutate             56.523     56.310     57.339    3.94x
+5000 rules combined                 357.623    363.009    388.763   24.92x
