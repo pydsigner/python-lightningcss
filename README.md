@@ -69,3 +69,43 @@ bundled_css = lightningcss.bundle_css(
 ```
 
 All resources referenced via `@import` are resolved relative to the main file.
+
+## Visitors
+
+Custom transforms can be implemented with a visitor. Callbacks receive Lightning
+CSS AST dictionaries and may return a replacement value.
+
+```py
+import lightningcss
+
+def double_length(length):
+    return {"unit": length["unit"], "value": length["value"] * 2}
+
+css = lightningcss.process_stylesheet(
+    ".foo { width: 12px; }",
+    visitor={"visit_length": double_length},
+)
+# .foo{width:24px}
+```
+
+Named property visitors can expand a custom property:
+
+```py
+def size(property):
+    if property["value"][0]["type"] == "length":
+        value = {
+            "type": "length-percentage",
+            "value": {"type": "dimension", "value": property["value"][0]["value"]},
+        }
+        return [
+            {"property": "width", "value": value},
+            {"property": "height", "value": value},
+        ]
+
+css = lightningcss.process_stylesheet(
+    ".foo { size: 12px; }",
+    visitor={"properties": {"custom": {"size": size}}},
+)
+# .foo{width:12px;height:12px}
+```
+

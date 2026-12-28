@@ -4,171 +4,88 @@ A python wrapper for the core CSS transformation functionality of lightningcss.
 
 from __future__ import annotations
 
-from typing import NewType
+from typing import Any, Callable, Iterable, Mapping, NewType, Sequence, Union
 
-ParserFlags = NewType('ParserFlags', int)
+ParserFlags = NewType("ParserFlags", int)
 
+VisitorNode = Any
+VisitorResult = Any
+VisitorCallback = Callable[[VisitorNode], VisitorResult]
+NamedVisitorMap = Mapping[str, Union[VisitorCallback, Mapping[str, VisitorCallback]]]
 
-class Angle:
-    value: float
-    unit: str
-    def __init__(self, value: float, unit: str) -> None: ...
-
-
-class Ratio:
-    numerator: float
-    denominator: float
-    def __init__(self, numerator: float, denominator: float) -> None: ...
-
-
-class Resolution:
-    value: float
-    unit: str
-    def __init__(self, value: float, unit: str) -> None: ...
-
-
-class Time:
-    value: float
-    unit: str
-    def __init__(self, value: float, unit: str) -> None: ...
-
-
-class LengthValue:
-    value: float
-    unit: str
-    def __init__(self, value: float, unit: str) -> None: ...
-
-
-class CssColor:
-    def __init__(self, css: str) -> None: ...
-    def css(self) -> str: ...
-
-
-class Url:
-    url: str
-    def __init__(self, url: str) -> None: ...
-
-
-class CustomIdent:
-    ident: str
-    def __init__(self, ident: str) -> None: ...
-
-
-class DashedIdent:
-    ident: str
-    def __init__(self, ident: str) -> None: ...
-
-
-class Function:
-    name: str
-    arguments: str
-    def __init__(self, name: str, arguments: str) -> None: ...
-
-
-class Variable:
-    name: str
-    fallback: str | None
-    def __init__(self, name: str, fallback: str | None = None) -> None: ...
-
-
-class EnvironmentVariable:
-    name: str
-    indices: list[int]
-    fallback: str | None
-    def __init__(
-        self,
-        name: str,
-        indices: list[int] = [],
-        fallback: str | None = None,
-    ) -> None: ...
-
-
-class Image:
-    css: str
-    def __init__(self, css: str) -> None: ...
-
-
-class Selector:
-    css: str
-    def __init__(self, css: str) -> None: ...
-
-
-class MediaQuery:
-    css: str
-    def __init__(self, css: str) -> None: ...
-
-
-class SupportsCondition:
-    css: str
-    def __init__(self, css: str) -> None: ...
-
-
-class CssRule:
-    css: str
-    def __init__(self, css: str) -> None: ...
-
-
-class Property:
-    css: str
-    def __init__(self, css: str) -> None: ...
-
-
-class TokenOrValue:
-    css: str
-    def __init__(self, css: str) -> None: ...
+VisitorDict = Mapping[str, Any]
+VisitorLike = Union["Visitor", VisitorDict, Callable[["VisitorContext"], Union["Visitor", VisitorDict]]]
 
 
 class Visitor:
     """
-    Base class for visitors. To create a visitor, subclass this and override
-    the visit methods for the node types you want to observe or mutate. Then,
-    pass an instance of your visitor to `process_stylesheet()` or
-    `bundle_css()`. The visitor will be called for each visited node in the
-    stylesheet, allowing for observation or mutation of the node.
+    Base class for visitors. Subclass this and override the visit methods for
+    the node types you want to observe or mutate, then pass an instance to
+    `process_stylesheet()` or `bundle_css()`. Visit types are inferred from the
+    methods and named maps that are present.
+
+    Callbacks receive Lightning CSS AST dictionaries and lists. Returning
+    `None` leaves the node unchanged. Returning a value of the same shape
+    replaces the node. Rules, properties, tokens, selectors, and media queries
+    may also return a list to replace one item with many; an empty list
+    removes the item. Declarations and tokens may return `{"raw": "..."}`.
     """
-    def __init__(self, visit_types: int = 0) -> None: ...
 
-    def visit_url(self, value: Url) -> Url | None: ...
-    def visit_color(self, value: CssColor) -> CssColor | None: ...
-    def visit_length(self, value: LengthValue) -> LengthValue | None: ...
-    def visit_angle(self, value: Angle) -> Angle | None: ...
-    def visit_ratio(self, value: Ratio) -> Ratio | None: ...
-    def visit_resolution(self, value: Resolution) -> Resolution | None: ...
-    def visit_time(self, value: Time) -> Time | None: ...
-    def visit_custom_ident(self, value: CustomIdent) -> CustomIdent | None: ...
-    def visit_dashed_ident(self, value: DashedIdent) -> DashedIdent | None: ...
+    rules: NamedVisitorMap
+    rules_exit: NamedVisitorMap
+    properties: NamedVisitorMap
+    properties_exit: NamedVisitorMap
+    functions: NamedVisitorMap
+    functions_exit: NamedVisitorMap
+    tokens: NamedVisitorMap
+    environment_variables: NamedVisitorMap
+    environment_variables_exit: NamedVisitorMap
 
-    def visit_selector(self, value: Selector) -> object | None: ...
-    def visit_rule(self, value: CssRule) -> object | None: ...
-    def visit_property(self, value: Property) -> object | None: ...
-    def visit_image(self, value: Image) -> object | None: ...
-    def visit_variable(self, value: Variable) -> object | None: ...
-    def visit_environment_variable(self, value: EnvironmentVariable) -> object | None: ...
-    def visit_media_query(self, value: MediaQuery) -> object | None: ...
-    def visit_supports_condition(self, value: SupportsCondition) -> object | None: ...
-    def visit_function(self, value: Function) -> object | None: ...
-    def visit_token(self, value: TokenOrValue) -> object | None: ...
+    def __init__(self) -> None: ...
+
+    def visit_stylesheet(self, stylesheet: VisitorNode) -> VisitorResult: ...
+    def visit_stylesheet_exit(self, stylesheet: VisitorNode) -> VisitorResult: ...
+    def visit_rule(self, rule: VisitorNode) -> VisitorResult: ...
+    def visit_rule_exit(self, rule: VisitorNode) -> VisitorResult: ...
+    def visit_property(self, property: VisitorNode) -> VisitorResult: ...
+    def visit_property_exit(self, property: VisitorNode) -> VisitorResult: ...
+    def visit_url(self, url: VisitorNode) -> VisitorResult: ...
+    def visit_color(self, color: VisitorNode) -> VisitorResult: ...
+    def visit_image(self, image: VisitorNode) -> VisitorResult: ...
+    def visit_image_exit(self, image: VisitorNode) -> VisitorResult: ...
+    def visit_length(self, length: VisitorNode) -> VisitorResult: ...
+    def visit_angle(self, angle: VisitorNode) -> VisitorResult: ...
+    def visit_ratio(self, ratio: VisitorNode) -> VisitorResult: ...
+    def visit_resolution(self, resolution: VisitorNode) -> VisitorResult: ...
+    def visit_time(self, time: VisitorNode) -> VisitorResult: ...
+    def visit_custom_ident(self, ident: VisitorNode) -> VisitorResult: ...
+    def visit_dashed_ident(self, ident: VisitorNode) -> VisitorResult: ...
+    def visit_media_query(self, query: VisitorNode) -> VisitorResult: ...
+    def visit_media_query_exit(self, query: VisitorNode) -> VisitorResult: ...
+    def visit_supports_condition(self, condition: VisitorNode) -> VisitorResult: ...
+    def visit_supports_condition_exit(self, condition: VisitorNode) -> VisitorResult: ...
+    def visit_selector(self, selector: VisitorNode) -> VisitorResult: ...
+    def visit_token(self, token: VisitorNode) -> VisitorResult: ...
+    def visit_function(self, function: VisitorNode) -> VisitorResult: ...
+    def visit_function_exit(self, function: VisitorNode) -> VisitorResult: ...
+    def visit_variable(self, variable: VisitorNode) -> VisitorResult: ...
+    def visit_variable_exit(self, variable: VisitorNode) -> VisitorResult: ...
+    def visit_environment_variable(self, variable: VisitorNode) -> VisitorResult: ...
+    def visit_environment_variable_exit(self, variable: VisitorNode) -> VisitorResult: ...
 
 
-VISIT_RULES: int
-VISIT_PROPERTIES: int
-VISIT_URLS: int
-VISIT_COLORS: int
-VISIT_IMAGES: int
-VISIT_LENGTHS: int
-VISIT_ANGLES: int
-VISIT_RATIOS: int
-VISIT_RESOLUTIONS: int
-VISIT_TIMES: int
-VISIT_CUSTOM_IDENTS: int
-VISIT_DASHED_IDENTS: int
-VISIT_VARIABLES: int
-VISIT_ENVIRONMENT_VARIABLES: int
-VISIT_MEDIA_QUERIES: int
-VISIT_SUPPORTS_CONDITIONS: int
-VISIT_SELECTORS: int
-VISIT_FUNCTIONS: int
-VISIT_TOKENS: int
+class VisitorContext:
+    """Context passed to callable visitors. Collects dependencies."""
+
+    visitor: VisitorLike | None
+    dependencies: list[dict[str, str]]
+
+    def __init__(self, visitor: VisitorLike | None = None) -> None: ...
+    def add_dependency(self, dependency: Mapping[str, str]) -> None: ...
+
+
+CustomAtRuleConfig = Mapping[str, str]
+CustomAtRules = Mapping[str, CustomAtRuleConfig]
 
 
 def calc_parser_flags(
@@ -181,6 +98,16 @@ def calc_parser_flags(
     """
 
 
+def compose_visitors(
+    visitors: Sequence[VisitorLike],
+) -> VisitorLike:
+    """
+    Combine multiple visitors into one. The stylesheet is visited in a single
+    pass. If a visitor returns a new value, the other visitors may see it, but
+    the original visitor does not revisit its own replacement.
+    """
+
+
 def process_stylesheet(
     code: str,
     /,
@@ -190,7 +117,8 @@ def process_stylesheet(
     unused_symbols: set[str] | None = None,
     browsers_list: list[str] | None = None,
     minify: bool = True,
-    visitor: Visitor | None = None,
+    visitor: VisitorLike | None = None,
+    custom_at_rules: CustomAtRules | None = None,
 ) -> str:
     """
     Processes the supplied CSS stylesheet and returns as a string.
@@ -211,10 +139,9 @@ def process_stylesheet(
         specified, no prefixing/transpilation will occur.
     :param minify: If True, the final output will be minified. Otherwise, it
         will be pretty-printed.
-    :param visitor: An optional Visitor instance. If provided, the visitor will
-        be called for each visited node in the stylesheet, allowing for
-        observation or mutation of the node. See the Visitor class for more
-        details.
+    :param visitor: An optional visitor instance, callback dictionary, or
+        callable that receives a `VisitorContext` and returns a visitor.
+    :param custom_at_rules: Optional custom at-rule syntax definitions.
     :return: A string containing a processed CSS stylesheet.
     """
 
@@ -227,7 +154,8 @@ def bundle_css(
     unused_symbols: set[str] | None = None,
     browsers_list: list[str] | None = None,
     minify: bool = True,
-    visitor: Visitor | None = None,
+    visitor: VisitorLike | None = None,
+    custom_at_rules: CustomAtRules | None = None,
 ) -> str:
     """
     Processes the supplied CSS stylesheet file and returns the bundle as a string.
@@ -250,9 +178,8 @@ def bundle_css(
         specified, no prefixing/transpilation will occur.
     :param minify: If True, the final output will be minified. Otherwise, it
         will be pretty-printed.
-    :param visitor: An optional Visitor instance. If provided, the visitor will
-        be called for each visited node in the stylesheet, allowing for
-        observation or mutation of the node. See the Visitor class for more
-        details.
+    :param visitor: An optional visitor instance, callback dictionary, or
+        callable that receives a `VisitorContext` and returns a visitor.
+    :param custom_at_rules: Optional custom at-rule syntax definitions.
     :return: A string containing the CSS bundle.
     """

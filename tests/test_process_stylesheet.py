@@ -37,19 +37,14 @@ def test_visitor_method_dispatch_multiple_mutations():
     code = ".content{background-image:url('a.png');margin-top:10px;color:red}"
 
     class MutatingVisitor(lcss.Visitor):
-        def __init__(self):
-            super().__init__(
-                lcss.VISIT_URLS | lcss.VISIT_LENGTHS | lcss.VISIT_COLORS
-            )
+        def visit_url(self, value):
+            return {"url": "b.png"}
 
-        def visit_url(self, value: lcss.Url):
-            return lcss.Url("b.png")
+        def visit_length(self, value):
+            return {"unit": value["unit"], "value": value["value"] + 5}
 
-        def visit_length(self, value: lcss.LengthValue):
-            return lcss.LengthValue(value.value + 5, value.unit)
-
-        def visit_color(self, value: lcss.CssColor):
-            return lcss.CssColor("#00ff00")
+        def visit_color(self, value):
+            return {"type": "rgb", "r": 0, "g": 255, "b": 0, "alpha": 1}
 
     result = lcss.process_stylesheet(code, visitor=MutatingVisitor())
 
@@ -63,15 +58,12 @@ def test_visitor_rule_observation_dispatch():
     seen_rules = []
 
     class ObservingVisitor(lcss.Visitor):
-        def __init__(self):
-            super().__init__(lcss.VISIT_RULES)
-
-        def visit_rule(self, value: lcss.CssRule):
-            seen_rules.append(value.css)
-            return lcss.CssRule(".ignored{color:blue}")
+        def visit_rule(self, value):
+            seen_rules.append(value)
+            return None
 
     result = lcss.process_stylesheet(code, visitor=ObservingVisitor())
 
     assert result == ".content{color:red}"
     assert len(seen_rules) == 1
-    assert ".content" in seen_rules[0]
+    assert seen_rules[0]["type"] == "style"

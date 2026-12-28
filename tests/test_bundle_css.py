@@ -40,19 +40,14 @@ def test_bundle_css_visitor_multiple_mutations(tmp_path: Path):
     )
 
     class MutatingVisitor(lcss.Visitor):
-        def __init__(self):
-            super().__init__(
-                lcss.VISIT_URLS | lcss.VISIT_LENGTHS | lcss.VISIT_COLORS
-            )
+        def visit_url(self, value):
+            return {"url": "b.png"}
 
-        def visit_url(self, value: lcss.Url):
-            return lcss.Url("b.png")
+        def visit_length(self, value):
+            return {"unit": value["unit"], "value": value["value"] + 5}
 
-        def visit_length(self, value: lcss.LengthValue):
-            return lcss.LengthValue(value.value + 5, value.unit)
-
-        def visit_color(self, value: lcss.CssColor):
-            return lcss.CssColor("#00ff00")
+        def visit_color(self, value):
+            return {"type": "rgb", "r": 0, "g": 255, "b": 0, "alpha": 1}
 
     result = lcss.bundle_css(str(main_css), visitor=MutatingVisitor())
 
@@ -68,15 +63,12 @@ def test_bundle_css_visitor_rule_observation_dispatch(tmp_path: Path):
     seen_rules: list[str] = []
 
     class ObservingVisitor(lcss.Visitor):
-        def __init__(self):
-            super().__init__(lcss.VISIT_RULES)
-
-        def visit_rule(self, value: lcss.CssRule):
-            seen_rules.append(value.css)
-            return lcss.CssRule(".ignored{color:blue}")
+        def visit_rule(self, value):
+            seen_rules.append(value)
+            return None
 
     result = lcss.bundle_css(str(main_css), visitor=ObservingVisitor())
 
     assert result == "a{color:red}"
     assert len(seen_rules) == 1
-    assert "a" in seen_rules[0]
+    assert seen_rules[0]["type"] == "style"
