@@ -44,7 +44,7 @@ def time_calls(fn, n=30, warmup=5):
 def visitors():
     length_noop = {"Length": lambda length: None}
     length_mutate = {
-        "Length": lambda length: {"unit": length["unit"], "value": length["value"] * 2}
+        "Length": lambda length: lcss.Scalar(length.value * 2, length.unit)
     }
     return {
         "length_noop": length_noop,
@@ -52,10 +52,7 @@ def visitors():
         "rule_observe": {"Rule": lambda rule: None},
         "property_observe": {"Property": lambda prop: None},
         "combined": {
-            "Length": lambda length: {
-                "unit": length["unit"],
-                "value": length["value"] * 2,
-            },
+            "Length": lambda length: lcss.Scalar(length.value * 2, length.unit),
             "Color": lambda color: color,
             "Url": lambda url: url,
             "Rule": lambda rule: None,

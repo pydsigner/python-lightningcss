@@ -38,13 +38,13 @@ def test_visitor_method_dispatch_multiple_mutations():
 
     class MutatingVisitor(lcss.Visitor):
         def visit_url(self, value):
-            return {"url": "b.png"}
+            return lcss.Url("b.png")
 
         def visit_length(self, value):
-            return {"unit": value["unit"], "value": value["value"] + 5}
+            return lcss.Scalar(value.value + 5, value.unit)
 
         def visit_color(self, value):
-            return {"type": "rgb", "r": 0, "g": 255, "b": 0, "alpha": 1}
+            return lcss.Node("rgb", r=0, g=255, b=0, alpha=1)
 
     result = lcss.process_stylesheet(code, visitor=MutatingVisitor())
 
@@ -66,4 +66,4 @@ def test_visitor_rule_observation_dispatch():
 
     assert result == ".content{color:red}"
     assert len(seen_rules) == 1
-    assert seen_rules[0]["type"] == "style"
+    assert seen_rules[0].type == "style"

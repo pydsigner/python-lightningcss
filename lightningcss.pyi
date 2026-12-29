@@ -17,6 +17,47 @@ VisitorDict = Mapping[str, Any]
 VisitorLike = Union["Visitor", VisitorDict, Callable[["VisitorContext"], Union["Visitor", VisitorDict]]]
 
 
+class AstNode:
+    """Generic visitor AST node. Fields are attributes."""
+
+    def __init__(self, **fields: Any) -> None: ...
+
+
+class Scalar(AstNode):
+    """A numeric CSS value with a unit, such as ``Scalar(12, "px")``."""
+
+    value: float
+    unit: str
+
+    def __init__(self, value: float, unit: str) -> None: ...
+
+
+class Raw(AstNode):
+    """A raw CSS snippet parsed in place of a structured node."""
+
+    css: str
+
+    def __init__(self, css: str) -> None: ...
+
+
+class Url(AstNode):
+    url: str
+    loc: Any
+
+    def __init__(self, url: str, loc: Any = None) -> None: ...
+
+
+class Property(AstNode):
+    property: str
+    value: Any
+
+    def __init__(self, property: str, value: Any) -> None: ...
+
+
+def Node(kind: str, **fields: Any) -> AstNode:
+    """Build a typed AST node, for example ``Node("rgb", r=0, g=255, b=0, alpha=1)``."""
+
+
 class Visitor:
     """
     Base class for visitors. Subclass this and override the visit methods for
@@ -24,11 +65,12 @@ class Visitor:
     `process_stylesheet()` or `bundle_css()`. Visit types are inferred from the
     methods and named maps that are present.
 
-    Callbacks receive Lightning CSS AST dictionaries and lists. Returning
-    `None` leaves the node unchanged. Returning a value of the same shape
-    replaces the node. Rules, properties, tokens, selectors, and media queries
-    may also return a list to replace one item with many; an empty list
-    removes the item. Declarations and tokens may return `{"raw": "..."}`.
+    Callbacks receive Lightning CSS AST classes and lists. Lengths, angles,
+    times, and resolutions are ``Scalar`` values. Returning `None` leaves the
+    node unchanged. Returning a value of the same shape replaces the node.
+    Rules, properties, tokens, selectors, and media queries may also return a
+    list to replace one item with many; an empty list removes the item.
+    Declarations and tokens may return ``Raw("...")``.
     """
 
     rules: NamedVisitorMap

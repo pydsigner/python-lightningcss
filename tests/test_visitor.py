@@ -5,30 +5,39 @@ def test_length_visitor_doubles_px():
     result = lcss.process_stylesheet(
         ".foo { width: 12px; }",
         visitor={
-            "Length": lambda length: {
-                "unit": length["unit"],
-                "value": length["value"] * 2,
-            }
+            "Length": lambda length: lcss.Scalar(length.value * 2, length.unit),
         },
     )
     assert result == ".foo{width:24px}"
 
 
+def test_length_visitor_receives_scalar():
+    seen = []
+
+    def capture(length):
+        seen.append(length)
+        return None
+
+    lcss.process_stylesheet(".foo { width: 12px; }", visitor={"Length": capture})
+    assert seen == [lcss.Scalar(12.0, "px")]
+    assert repr(seen[0]) == "Scalar(12.0, 'px')"
+
+
 def test_property_overflow_inserts_webkit_scrolling():
     def overflow(property):
         return [
-            {
-                "property": "custom",
-                "value": {
-                    "name": "-webkit-overflow-scrolling",
-                    "value": [
-                        {
-                            "type": "token",
-                            "value": {"type": "ident", "value": "touch"},
-                        }
+            lcss.Property(
+                "custom",
+                lcss.AstNode(
+                    name="-webkit-overflow-scrolling",
+                    value=[
+                        lcss.Node(
+                            "token",
+                            value=lcss.Node("ident", value="touch"),
+                        )
                     ],
-                },
-            },
+                ),
+            ),
             property,
         ]
 
@@ -41,17 +50,15 @@ def test_property_overflow_inserts_webkit_scrolling():
 
 def test_custom_size_property_expands():
     def size(property):
-        if property["value"][0]["type"] == "length":
-            value = {
-                "type": "length-percentage",
-                "value": {
-                    "type": "dimension",
-                    "value": property["value"][0]["value"],
-                },
-            }
+        token = property.value[0]
+        if token.type == "length":
+            value = lcss.Node(
+                "length-percentage",
+                value=lcss.Node("dimension", value=token.value),
+            )
             return [
-                {"property": "width", "value": value},
-                {"property": "height", "value": value},
+                lcss.Property("width", value),
+                lcss.Property("height", value),
             ]
 
     result = lcss.process_stylesheet(
@@ -64,31 +71,29 @@ def test_custom_size_property_expands():
 def test_function_raw_color():
     result = lcss.process_stylesheet(
         ".foo { color: color('red'); }",
-        visitor={"Function": {"color": lambda _fn: {"raw": "rgb(255, 0, 0)"}}},
+        visitor={"Function": {"color": lambda _fn: lcss.Raw("rgb(255, 0, 0)")}},
     )
     assert result == ".foo{color:red}"
 
 
 def test_function_exit_and_environment_variable():
     def double(function):
-        if function["arguments"][0]["type"] == "length":
-            return {
-                "type": "length",
-                "value": {
-                    "unit": function["arguments"][0]["value"]["unit"],
-                    "value": function["arguments"][0]["value"]["value"] * 2,
-                },
-            }
+        argument = function.arguments[0]
+        if argument.type == "length":
+            return lcss.Node(
+                "length",
+                value=lcss.Scalar(argument.value.value * 2, argument.value.unit),
+            )
 
     result = lcss.process_stylesheet(
         ".foo { padding: double(env(--branding-padding)); }",
         visitor={
             "FunctionExit": {"double": double},
             "EnvironmentVariable": {
-                "--branding-padding": lambda _env: {
-                    "type": "length",
-                    "value": {"unit": "px", "value": 20},
-                }
+                "--branding-padding": lambda _env: lcss.Node(
+                    "length",
+                    value=lcss.Scalar(20, "px"),
+                )
             },
         },
     )
@@ -99,11 +104,11 @@ def test_unknown_at_rule_and_token_replacement():
     declared = {}
 
     def unknown(rule):
-        declared[rule["name"]] = rule["prelude"]
+        declared[rule.name] = rule.prelude
         return []
 
     def at_keyword(token):
-        return declared.get(token["value"])
+        return declared.get(token.value)
 
     result = lcss.process_stylesheet(
         """
@@ -125,11 +130,11 @@ def test_custom_at_rules_mixin_apply():
     mixins = {}
 
     def mixin(rule):
-        mixins[rule["prelude"]["value"]] = rule["body"]["value"]
+        mixins[rule.prelude.value] = rule.body.value
         return []
 
     def apply(rule):
-        return mixins.get(rule["prelude"]["value"])
+        return mixins.get(rule.prelude.value)
 
     result = lcss.process_stylesheet(
         """
@@ -164,18 +169,18 @@ def test_callable_visitor_add_dependency():
 
         def dep(rule):
             file = next(
-                token["value"]["value"]
-                for token in rule["prelude"]
-                if token.get("type") == "token" and token["value"]["type"] == "string"
+                token.value.value
+                for token in rule.prelude
+                if token.type == "token" and token.value.type == "string"
             )
             ctx.add_dependency({"type": "file", "filePath": file})
             return []
 
         def glob(rule):
             glob_value = next(
-                token["value"]["value"]
-                for token in rule["prelude"]
-                if token.get("type") == "token" and token["value"]["type"] == "string"
+                token.value.value
+                for token in rule.prelude
+                if token.type == "token" and token.value.type == "string"
             )
             ctx.add_dependency({"type": "glob", "glob": glob_value})
             return []
@@ -203,22 +208,20 @@ def test_callable_visitor_add_dependency():
 def test_compose_visitors_env_and_double():
     environment_visitor = {
         "EnvironmentVariable": {
-            "--branding-padding": lambda _env: {
-                "type": "length",
-                "value": {"unit": "px", "value": 20},
-            }
+            "--branding-padding": lambda _env: lcss.Node(
+                "length",
+                value=lcss.Scalar(20, "px"),
+            )
         }
     }
 
     def double(function):
-        if function["arguments"][0]["type"] == "length":
-            return {
-                "type": "length",
-                "value": {
-                    "unit": function["arguments"][0]["value"]["unit"],
-                    "value": function["arguments"][0]["value"]["value"] * 2,
-                },
-            }
+        argument = function.arguments[0]
+        if argument.type == "length":
+            return lcss.Node(
+                "length",
+                value=lcss.Scalar(argument.value.value * 2, argument.value.unit),
+            )
 
     result = lcss.process_stylesheet(
         ".foo { padding: double(env(--branding-padding)); }",
@@ -241,24 +244,23 @@ def test_returning_empty_list_removes_rule_and_property():
     result = lcss.process_stylesheet(
         ".foo { color: red; width: 12px; } .bar { color: blue; }",
         visitor={
-            "visit_rule": lambda rule: [] if rule["type"] == "style" and _is_bar(rule) else None,
-            "visit_property": lambda prop: [] if prop.get("property") == "width" else None,
+            "visit_rule": lambda rule: [] if rule.type == "style" and _is_bar(rule) else None,
+            "visit_property": lambda prop: [] if prop.property == "width" else None,
         },
     )
     assert result == ".foo{color:red}"
 
 
 def _is_bar(rule):
-    selectors = rule.get("value", {}).get("selectors", [])
-    return any(".bar" in str(selector) or selector == [["class", "bar"]] or _selector_has_class(selector, "bar") for selector in selectors)
+    selectors = getattr(rule.value, "selectors", [])
+    return any(_selector_has_class(selector, "bar") for selector in selectors)
 
 
 def _selector_has_class(selector, name):
     if isinstance(selector, list):
         return any(
-            isinstance(component, dict)
-            and component.get("type") == "class"
-            and component.get("name") == name
+            getattr(component, "type", None) == "class"
+            and getattr(component, "name", None) == name
             for component in selector
         )
     return False
@@ -279,7 +281,7 @@ def test_visitor_exception_surfaces():
 def test_visitor_class_snake_case_methods():
     class DoubleLengths(lcss.Visitor):
         def visit_length(self, length):
-            return {"unit": length["unit"], "value": length["value"] * 2}
+            return lcss.Scalar(length.value * 2, length.unit)
 
     result = lcss.process_stylesheet(".foo { width: 12px; }", visitor=DoubleLengths())
     assert result == ".foo{width:24px}"
@@ -293,13 +295,10 @@ def test_selector_identity_and_rename():
     assert result == ".foo{color:red}"
 
     def rename(selector):
-        renamed = []
         for component in selector:
-            component = dict(component)
-            if component.get("type") == "class" and component.get("name") == "foo":
-                component["name"] = "bar"
-            renamed.append(component)
-        return renamed
+            if component.type == "class" and component.name == "foo":
+                component.name = "bar"
+        return selector
 
     result = lcss.process_stylesheet(".foo { color: red; }", visitor={"Selector": rename})
     assert result == ".bar{color:red}"
@@ -307,10 +306,10 @@ def test_selector_identity_and_rename():
 
 def test_selector_list_replacement_and_removal():
     def split_selector(selector):
-        if selector == [{"type": "class", "name": "foo"}]:
+        if _selector_has_class(selector, "foo") and len(selector) == 1:
             return [
-                [{"type": "class", "name": "foo"}],
-                [{"type": "class", "name": "bar"}],
+                [lcss.Node("class", name="foo")],
+                [lcss.Node("class", name="bar")],
             ]
         return None
 
@@ -324,7 +323,7 @@ def test_selector_list_replacement_and_removal():
         ".foo { color: red; } .bar { color: blue; }",
         visitor={
             "Selector": lambda selector: []
-            if selector == [{"type": "class", "name": "foo"}]
+            if _selector_has_class(selector, "foo") and len(selector) == 1
             else None
         },
     )

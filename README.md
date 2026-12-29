@@ -73,13 +73,13 @@ All resources referenced via `@import` are resolved relative to the main file.
 ## Visitors
 
 Custom transforms can be implemented with a visitor. Callbacks receive Lightning
-CSS AST dictionaries and may return a replacement value.
+CSS AST classes and may return a replacement value.
 
 ```py
 import lightningcss
 
 def double_length(length):
-    return {"unit": length["unit"], "value": length["value"] * 2}
+    return lightningcss.Scalar(length.value * 2, length.unit)
 
 css = lightningcss.process_stylesheet(
     ".foo { width: 12px; }",
@@ -92,14 +92,15 @@ Named property visitors can expand a custom property:
 
 ```py
 def size(property):
-    if property["value"][0]["type"] == "length":
-        value = {
-            "type": "length-percentage",
-            "value": {"type": "dimension", "value": property["value"][0]["value"]},
-        }
+    token = property.value[0]
+    if token.type == "length":
+        value = lightningcss.Node(
+            "length-percentage",
+            value=lightningcss.Node("dimension", value=token.value),
+        )
         return [
-            {"property": "width", "value": value},
-            {"property": "height", "value": value},
+            lightningcss.Property("width", value),
+            lightningcss.Property("height", value),
         ]
 
 css = lightningcss.process_stylesheet(

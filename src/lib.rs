@@ -13,6 +13,8 @@ use lightningcss::stylesheet::{
 use lightningcss::targets::{Browsers, Targets};
 use lightningcss::visitor::Visit;
 
+mod ast_codec;
+mod ast_lazy;
 mod at_rule_parser;
 mod visitor;
 
@@ -318,4 +320,15 @@ mod py_lightningcss {
     use super::visitor::PyVisitorBase;
     #[pymodule_export(name = "VisitorContext")]
     use super::visitor::PyVisitorContext;
+
+    #[pymodule_init]
+    fn init(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
+        use pyo3::types::{PyAnyMethods, PyModuleMethods};
+        let ast = super::visitor::init_ast_nodes(m.py())?;
+        for name in ["AstNode", "Scalar", "Raw", "Url", "Property", "Node"] {
+            m.add(name, ast.getattr(name)?)?;
+        }
+        m.add_class::<super::ast_lazy::LazyAst>()?;
+        Ok(())
+    }
 }

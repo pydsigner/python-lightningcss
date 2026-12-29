@@ -1,6 +1,6 @@
+use std::ffi::CString;
 use std::mem::{forget, size_of};
 use std::ops::{Index, IndexMut};
-
 use lightningcss::declaration::DeclarationBlock;
 use lightningcss::media_query::{MediaFeatureValue, MediaList, MediaQuery};
 use lightningcss::properties::custom::{
@@ -25,12 +25,20 @@ use lightningcss::visitor::{Visit, VisitTypes, Visitor};
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
-use pythonize::{depythonize, pythonize};
+use pythonize::depythonize;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::at_rule_parser::AtRule;
+
+pub fn init_ast_nodes(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let code = CString::new(include_str!("ast_nodes.py"))
+        .map_err(|_| PyValueError::new_err("ast_nodes.py contains a NUL byte"))?;
+    let module = PyModule::from_code(py, code.as_c_str(), c"ast_nodes.py", c"lightningcss._ast")?;
+    crate::ast_codec::init(&module)?;
+    Ok(module)
+}
 
 #[pyclass(name = "Visitor", subclass, module = "lightningcss")]
 pub struct PyVisitorBase;
@@ -563,8 +571,7 @@ fn custom_from_map<'py>(
 }
 
 fn to_python<'py, T: Serialize>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyAny>> {
-    pythonize(py, value)
-        .map_err(|e| PyValueError::new_err(format!("Failed to convert AST to Python: {e}")))
+    crate::ast_codec::encode(py, value)
 }
 
 fn python_to_json(obj: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
@@ -615,7 +622,7 @@ macro_rules! decode_ast_json {
 macro_rules! decode_ast {
     ($obj:expr, $ty:ty) => {{
         let obj = $obj;
-        match depythonize::<$ty>(obj) {
+        match crate::ast_codec::decode::<$ty>(obj) {
             Ok(parsed) => Ok(parsed.into_owned()),
             Err(first) => {
                 let json = python_to_json(obj)?;
@@ -672,7 +679,7 @@ macro_rules! decode_list_or_ast {
 }
 
 fn decode_owned<T: DeserializeOwned>(obj: &Bound<'_, PyAny>) -> PyResult<T> {
-    match depythonize::<T>(obj) {
+    match crate::ast_codec::decode::<T>(obj) {
         Ok(value) => Ok(value),
         Err(_) => {
             let json = coerce_json_numbers(python_to_json(obj)?);
@@ -693,15 +700,10 @@ enum ValueOrVec<T> {
 }
 
 fn decode_tokens(obj: &Bound<'_, PyAny>) -> PyResult<ValueOrVec<TokenOrValue<'static>>> {
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        if let Some(raw) = dict.get_item("raw")? {
-            if dict.get_item("type")?.is_none() && dict.get_item("property")?.is_none() {
-                let raw: String = raw.extract()?;
-                let parsed = TokenList::parse_string_with_options(&raw, ParserOptions::default())
-                    .map_err(|_| PyValueError::new_err("Could not parse raw token value"))?;
-                return Ok(ValueOrVec::Vec(parsed.into_owned().0));
-            }
-        }
+    if let Some(raw) = crate::ast_codec::raw_css(obj)? {
+        let parsed = TokenList::parse_string_with_options(&raw, ParserOptions::default())
+            .map_err(|_| PyValueError::new_err("Could not parse raw token value"))?;
+        return Ok(ValueOrVec::Vec(parsed.into_owned().0));
     }
     decode_list_or_ast!(obj, TokenOrValue<'_>, false)
 }
@@ -724,10 +726,7 @@ fn wrap_rule<'py>(
     rule_type: &str,
     value: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dict = PyDict::new(py);
-    dict.set_item("type", rule_type)?;
-    dict.set_item("value", value)?;
-    Ok(dict.into_any())
+    crate::ast_codec::tagged(py, "type", rule_type, value)
 }
 
 fn wrap_custom_or_unknown_result<'py>(
@@ -758,10 +757,7 @@ fn wrap_custom_property<'py>(
     py: Python<'py>,
     value: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dict = PyDict::new(py);
-    dict.set_item("property", "custom")?;
-    dict.set_item("value", value)?;
-    Ok(dict.into_any())
+    crate::ast_codec::property(py, "custom", value)
 }
 
 fn wrap_custom_property_result<'py>(
@@ -787,18 +783,19 @@ fn wrap_custom_property_result<'py>(
     }
 }
 
+fn node_get<'py>(obj: &Bound<'py, PyAny>, key: &str) -> Option<Bound<'py, PyAny>> {
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        return dict.get_item(key).ok().flatten();
+    }
+    obj.getattr(key).ok()
+}
+
 fn dict_has(obj: &Bound<'_, PyAny>, key: &str) -> bool {
-    obj.cast::<PyDict>()
-        .ok()
-        .and_then(|d| d.get_item(key).ok().flatten())
-        .is_some()
+    node_get(obj, key).is_some()
 }
 
 fn dict_string(obj: &Bound<'_, PyAny>, key: &str) -> Option<String> {
-    obj.cast::<PyDict>()
-        .ok()
-        .and_then(|d| d.get_item(key).ok().flatten())
-        .and_then(|v| v.extract::<String>().ok())
+    node_get(obj, key).and_then(|v| v.extract::<String>().ok())
 }
 
 trait List<V>: Index<usize, Output = V> + IndexMut<usize, Output = V> {
@@ -848,20 +845,102 @@ impl<'i> List<CssRule<'i, AtRule<'i>>> for CssRuleList<'i, AtRule<'i>> {
     }
 }
 
+fn has_stage(entry: &Visitors, stage: VisitStage) -> bool {
+    entry.for_stage(stage).is_some()
+}
+
+fn wants_rule(engine: &PyVisitorEngine, stage: VisitStage) -> bool {
+    if engine.is_composed() {
+        engine.composed.iter().any(|child| wants_rule(child, stage))
+    } else {
+        has_stage(&engine.rule, stage)
+    }
+}
+
+fn wants_property(engine: &PyVisitorEngine, stage: VisitStage) -> bool {
+    if engine.is_composed() {
+        engine
+            .composed
+            .iter()
+            .any(|child| wants_property(child, stage))
+    } else {
+        has_stage(&engine.property, stage)
+    }
+}
+
+fn wants_stylesheet(engine: &PyVisitorEngine, stage: VisitStage) -> bool {
+    if engine.is_composed() {
+        engine
+            .composed
+            .iter()
+            .any(|child| wants_stylesheet(child, stage))
+    } else {
+        has_stage(&engine.stylesheet, stage)
+    }
+}
+
+fn wants_image(engine: &PyVisitorEngine, stage: VisitStage) -> bool {
+    if engine.is_composed() {
+        engine.composed.iter().any(|child| wants_image(child, stage))
+    } else {
+        has_stage(&engine.image, stage)
+    }
+}
+
+fn wants_supports(engine: &PyVisitorEngine, stage: VisitStage) -> bool {
+    if engine.is_composed() {
+        engine
+            .composed
+            .iter()
+            .any(|child| wants_supports(child, stage))
+    } else {
+        has_stage(&engine.supports_condition, stage)
+    }
+}
+
+fn wants_media(engine: &PyVisitorEngine, stage: VisitStage) -> bool {
+    if engine.is_composed() {
+        engine.composed.iter().any(|child| wants_media(child, stage))
+    } else {
+        has_stage(&engine.media_query, stage)
+    }
+}
+
+fn wants_tokens(engine: &PyVisitorEngine, stage: VisitStage) -> bool {
+    if engine.is_composed() {
+        engine
+            .composed
+            .iter()
+            .any(|child| wants_tokens(child, stage))
+    } else {
+        has_stage(&engine.function, stage)
+            || has_stage(&engine.function_fallback, stage)
+            || has_stage(&engine.variable, stage)
+            || has_stage(&engine.env, stage)
+            || has_stage(&engine.env_fallback, stage)
+            || has_stage(&engine.token, stage)
+            || has_stage(&engine.token_fallback, stage)
+    }
+}
+
 fn apply_rule<'py, 'i>(
     py: Python<'py>,
     engine: &PyVisitorEngine,
     rule: &CssRule<'i, AtRule<'i>>,
     stage: VisitStage,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let item = to_python(py, rule)?;
-    if engine.is_composed() {
-        apply_composed_list(py, &engine.composed, item, |engine, item| {
+    if !wants_rule(engine, stage) {
+        return Ok(None);
+    }
+    let item = crate::ast_lazy::lazy_arg(py, rule)?.into_any();
+    let result = if engine.is_composed() {
+        apply_composed_list(py, &engine.composed, item.clone(), |engine, item| {
             apply_rule_single(py, engine, item, stage)
         })
     } else {
         apply_rule_single(py, engine, &item, stage)
-    }
+    }?;
+    crate::ast_lazy::finish_lazy(&item, result)
 }
 
 fn apply_rule_single<'py>(
@@ -878,9 +957,7 @@ fn apply_rule_single<'py>(
         CallbackOrMap::Map(map) => {
             let rule_type = dict_string(rule_py, "type").unwrap_or_default();
             if rule_type == "unknown" || rule_type == "custom" {
-                let value = rule_py
-                    .cast::<PyDict>()?
-                    .get_item("value")?
+                let value = node_get(rule_py, "value")
                     .ok_or_else(|| PyValueError::new_err("rule is missing value"))?;
                 let name = dict_string(&value, "name").unwrap_or_default();
                 if let Some(cb) = custom_from_map(py, map, &rule_type, &name)? {
@@ -907,14 +984,18 @@ fn apply_property<'py, 'i>(
     property: &Property<'i>,
     stage: VisitStage,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let item = to_python(py, property)?;
-    if engine.is_composed() {
-        apply_composed_list(py, &engine.composed, item, |engine, item| {
+    if !wants_property(engine, stage) {
+        return Ok(None);
+    }
+    let item = crate::ast_lazy::lazy_arg(py, property)?.into_any();
+    let result = if engine.is_composed() {
+        apply_composed_list(py, &engine.composed, item.clone(), |engine, item| {
             apply_property_single(py, engine, item, stage)
         })
     } else {
         apply_property_single(py, engine, &item, stage)
-    }
+    }?;
+    crate::ast_lazy::finish_lazy(&item, result)
 }
 
 fn apply_property_single<'py>(
@@ -931,9 +1012,7 @@ fn apply_property_single<'py>(
         CallbackOrMap::Map(map) => {
             let prop_name = dict_string(property_py, "property").unwrap_or_default();
             if prop_name == "custom" {
-                let value = property_py
-                    .cast::<PyDict>()?
-                    .get_item("value")?
+                let value = node_get(property_py, "value")
                     .ok_or_else(|| PyValueError::new_err("custom property is missing value"))?;
                 let name = dict_string(&value, "name").unwrap_or_default();
                 if let Some(cb) = custom_from_map(py, map, "custom", &name)? {
@@ -958,10 +1037,8 @@ fn apply_property_single<'py>(
 }
 
 fn unparsed_property_name(property_py: &Bound<'_, PyAny>) -> Option<String> {
-    let dict = property_py.cast::<PyDict>().ok()?;
-    let value = dict.get_item("value").ok().flatten()?;
-    let value_dict = value.cast::<PyDict>().ok()?;
-    let id = value_dict.get_item("propertyId").ok().flatten()?;
+    let value = node_get(property_py, "value")?;
+    let id = node_get(&value, "propertyId")?;
     if let Ok(name) = id.extract::<String>() {
         return Some(name);
     }
@@ -1058,6 +1135,9 @@ fn apply_token<'py, 'i>(
     value: &TokenOrValue<'i>,
     stage: VisitStage,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if !wants_tokens(engine, stage) {
+        return Ok(None);
+    }
     if engine.is_composed() {
         let wrapped = to_python(py, value)?;
         apply_composed_list(py, &engine.composed, wrapped, |engine, item| {
@@ -1076,6 +1156,11 @@ fn apply_token_direct<'py, 'i>(
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     match value {
         TokenOrValue::Function(f) => {
+            if engine.function.for_stage(stage).is_none()
+                && engine.function_fallback.for_stage(stage).is_none()
+            {
+                return Ok(None);
+            }
             let payload = to_python(py, f)?;
             call_named_or_generic(
                 py,
@@ -1086,6 +1171,9 @@ fn apply_token_direct<'py, 'i>(
             )
         }
         TokenOrValue::Var(v) => {
+            if engine.variable.for_stage(stage).is_none() {
+                return Ok(None);
+            }
             let payload = to_python(py, v)?;
             match engine.variable.for_stage(stage) {
                 Some(CallbackOrMap::Callback(cb)) => call_cb(py, cb, &payload),
@@ -1093,6 +1181,11 @@ fn apply_token_direct<'py, 'i>(
             }
         }
         TokenOrValue::Env(e) => {
+            if engine.env.for_stage(stage).is_none()
+                && engine.env_fallback.for_stage(stage).is_none()
+            {
+                return Ok(None);
+            }
             let payload = to_python(py, e)?;
             call_named_or_generic(
                 py,
@@ -1103,6 +1196,11 @@ fn apply_token_direct<'py, 'i>(
             )
         }
         TokenOrValue::Token(t) => {
+            if engine.token.for_stage(stage).is_none()
+                && engine.token_fallback.for_stage(stage).is_none()
+            {
+                return Ok(None);
+            }
             let payload = to_python(py, t)?;
             call_named_or_generic(
                 py,
@@ -1123,11 +1221,7 @@ fn apply_token_wrapped<'py>(
     stage: VisitStage,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let token_type = dict_string(item, "type").unwrap_or_default();
-    let value = item
-        .cast::<PyDict>()
-        .ok()
-        .and_then(|d| d.get_item("value").ok().flatten())
-        .unwrap_or_else(|| item.clone());
+    let value = node_get(item, "value").unwrap_or_else(|| item.clone());
     let result = match token_type.as_str() {
         "function" => call_named_or_generic(
             py,
@@ -1198,10 +1292,7 @@ fn wrap_typed<'py>(
     token_type: &str,
     value: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dict = PyDict::new(py);
-    dict.set_item("type", token_type)?;
-    dict.set_item("value", value)?;
-    Ok(dict.into_any())
+    crate::ast_codec::tagged(py, "type", token_type, value)
 }
 
 fn call_leaf<'py>(
@@ -1233,8 +1324,7 @@ fn token_type_name(token: &Token<'_>) -> Option<String> {
 }
 
 fn env_name_from_py(value: &Bound<'_, PyAny>) -> Option<String> {
-    let dict = value.cast::<PyDict>().ok()?;
-    let name = dict.get_item("name").ok().flatten()?;
+    let name = node_get(value, "name")?;
     if let Ok(s) = name.extract::<String>() {
         return Some(s);
     }
@@ -1271,20 +1361,17 @@ fn decode_rule<'i>(obj: &Bound<'_, PyAny>) -> PyResult<ValueOrVec<CssRule<'i, At
 }
 
 fn decode_property<'i>(obj: &Bound<'_, PyAny>) -> PyResult<ValueOrVec<Property<'i>>> {
-    if let Ok(dict) = obj.cast::<PyDict>() {
-        if let Some(raw) = dict.get_item("raw")? {
-            if dict.get_item("property")?.is_none() {
-                let raw: String = raw.extract()?;
-                let parsed = lightningcss::declaration::DeclarationBlock::parse_string(
-                    &raw,
-                    ParserOptions::default(),
-                )
-                .map_err(|_| PyValueError::new_err("Could not parse raw declaration value"))?
-                .into_owned();
-                let mut props = parsed.declarations;
-                props.extend(parsed.important_declarations);
-                return Ok(ValueOrVec::Vec(props.into_iter().map(adopt).collect()));
-            }
+    if let Some(raw) = crate::ast_codec::raw_css(obj)? {
+        if node_get(obj, "property").is_none() {
+            let parsed = lightningcss::declaration::DeclarationBlock::parse_string(
+                &raw,
+                ParserOptions::default(),
+            )
+            .map_err(|_| PyValueError::new_err("Could not parse raw declaration value"))?
+            .into_owned();
+            let mut props = parsed.declarations;
+            props.extend(parsed.important_declarations);
+            return Ok(ValueOrVec::Vec(props.into_iter().map(adopt).collect()));
         }
     }
     let decoded = decode_list_or_ast!(obj, Property<'_>, false)?;
@@ -1347,7 +1434,7 @@ fn apply_rule_exit<'i>(
     rules: &mut CssRuleList<'i, AtRule<'i>>,
     i: usize,
 ) -> PyResult<()> {
-    if i >= rules.list_len() {
+    if i >= rules.list_len() || !wants_rule(engine, VisitStage::Exit) {
         return Ok(());
     }
     let replacement = Python::attach(|py| match apply_rule(py, engine, &rules[i], VisitStage::Exit)? {
@@ -1417,7 +1504,7 @@ fn apply_property_exit<'i>(
     list: &mut Vec<Property<'i>>,
     i: usize,
 ) -> PyResult<()> {
-    if i >= list.len() {
+    if i >= list.len() || !wants_property(engine, VisitStage::Exit) {
         return Ok(());
     }
     let replacement = Python::attach(|py| {
@@ -1501,7 +1588,7 @@ fn apply_token_exit<'i>(
     tokens: &mut TokenList<'i>,
     i: usize,
 ) -> PyResult<()> {
-    if i >= tokens.0.len() {
+    if i >= tokens.0.len() || !wants_tokens(engine, VisitStage::Exit) {
         return Ok(());
     }
     let replacement: Option<ValueOrVec<TokenOrValue<'i>>> = Python::attach(
@@ -1572,11 +1659,17 @@ impl<'i> Visitor<'i, AtRule<'i>> for PyVisitorEngine {
     }
 
     fn visit_length(&mut self, length: &mut LengthValue) -> Result<(), Self::Error> {
-        visit_owned_leaf(self, length, |e| e.length.as_ref())
+        visit_scalar_leaf(
+            self,
+            length,
+            |e| e.length.as_ref(),
+            encode_length,
+            decode_length,
+        )
     }
 
     fn visit_angle(&mut self, angle: &mut Angle) -> Result<(), Self::Error> {
-        visit_owned_leaf(self, angle, |e| e.angle.as_ref())
+        visit_scalar_leaf(self, angle, |e| e.angle.as_ref(), encode_angle, decode_angle)
     }
 
     fn visit_ratio(&mut self, ratio: &mut Ratio) -> Result<(), Self::Error> {
@@ -1584,11 +1677,17 @@ impl<'i> Visitor<'i, AtRule<'i>> for PyVisitorEngine {
     }
 
     fn visit_resolution(&mut self, resolution: &mut Resolution) -> Result<(), Self::Error> {
-        visit_owned_leaf(self, resolution, |e| e.resolution.as_ref())
+        visit_scalar_leaf(
+            self,
+            resolution,
+            |e| e.resolution.as_ref(),
+            encode_resolution,
+            decode_resolution,
+        )
     }
 
     fn visit_time(&mut self, time: &mut Time) -> Result<(), Self::Error> {
-        visit_owned_leaf(self, time, |e| e.time.as_ref())
+        visit_scalar_leaf(self, time, |e| e.time.as_ref(), encode_time, decode_time)
     }
 
     fn visit_color(&mut self, color: &mut CssColor) -> Result<(), Self::Error> {
@@ -1608,14 +1707,18 @@ impl<'i> Visitor<'i, AtRule<'i>> for PyVisitorEngine {
                     call_leaf(py, engine.url.as_ref(), item)
                 })?
             } else if let Some(cb) = self.url.as_ref() {
-                call_cb(py, cb, &to_python(py, url)?)?
+                let item = crate::ast_lazy::lazy_arg(py, url)?.into_any();
+                let result = call_cb(py, cb, &item)?;
+                crate::ast_lazy::finish_lazy(&item, result)?
             } else {
                 None
             };
             if let Some(result) = result {
-                if let Ok(dict) = result.cast::<PyDict>() {
-                    if dict.get_item("loc")?.is_none() {
+                if node_get(&result, "loc").is_none() {
+                    if let Ok(dict) = result.cast::<PyDict>() {
                         dict.set_item("loc", to_python(py, &url.loc)?)?;
+                    } else {
+                        result.setattr("loc", to_python(py, &url.loc)?)?;
                     }
                 }
                 *url = adopt(decode_ast!(&result, Url<'_>)?);
@@ -1632,6 +1735,9 @@ impl<'i> Visitor<'i, AtRule<'i>> for PyVisitorEngine {
         while i < media.media_queries.len() {
             let replacement: Option<ValueOrVec<MediaQuery<'i>>> = Python::attach(
                 |py| -> PyResult<Option<ValueOrVec<MediaQuery<'i>>>> {
+                    if !wants_media(self, VisitStage::Enter) {
+                        return Ok(None);
+                    }
                     let item = to_python(py, &media.media_queries[i])?;
                     let result = if self.is_composed() {
                         apply_composed_list(py, &self.composed, item, |engine, item| {
@@ -1822,6 +1928,222 @@ fn call_stage_cb<'py>(
     }
 }
 
+fn visit_scalar_leaf<T, G, E, D>(
+    engine: &PyVisitorEngine,
+    value: &mut T,
+    get: G,
+    encode: E,
+    decode: D,
+) -> PyResult<()>
+where
+    G: Fn(&PyVisitorEngine) -> Option<&Callback>,
+    E: for<'a> Fn(Python<'a>, &T) -> PyResult<Bound<'a, PyAny>>,
+    D: Fn(&Bound<'_, PyAny>) -> PyResult<T>,
+{
+    Python::attach(|py| {
+        let result = if engine.is_composed() {
+            let mut current = encode(py, value)?.unbind();
+            let mut mutated = false;
+            for child in &engine.composed {
+                if let Some(result) = call_leaf(py, get(child), current.bind(py))? {
+                    current = result.unbind();
+                    mutated = true;
+                }
+            }
+            if mutated {
+                Some(current.into_bound(py))
+            } else {
+                None
+            }
+        } else if let Some(cb) = get(engine) {
+            let encoded = encode(py, value)?;
+            call_cb(py, cb, &encoded)?
+        } else {
+            None
+        };
+        if let Some(result) = result {
+            *value = decode(&result)?;
+        }
+        Ok(())
+    })
+}
+
+fn encode_length<'py>(py: Python<'py>, length: &LengthValue) -> PyResult<Bound<'py, PyAny>> {
+    let (value, unit) = match length {
+        LengthValue::Px(v) => (*v, "px"),
+        LengthValue::In(v) => (*v, "in"),
+        LengthValue::Cm(v) => (*v, "cm"),
+        LengthValue::Mm(v) => (*v, "mm"),
+        LengthValue::Q(v) => (*v, "q"),
+        LengthValue::Pt(v) => (*v, "pt"),
+        LengthValue::Pc(v) => (*v, "pc"),
+        LengthValue::Em(v) => (*v, "em"),
+        LengthValue::Rem(v) => (*v, "rem"),
+        LengthValue::Ex(v) => (*v, "ex"),
+        LengthValue::Rex(v) => (*v, "rex"),
+        LengthValue::Ch(v) => (*v, "ch"),
+        LengthValue::Rch(v) => (*v, "rch"),
+        LengthValue::Cap(v) => (*v, "cap"),
+        LengthValue::Rcap(v) => (*v, "rcap"),
+        LengthValue::Ic(v) => (*v, "ic"),
+        LengthValue::Ric(v) => (*v, "ric"),
+        LengthValue::Lh(v) => (*v, "lh"),
+        LengthValue::Rlh(v) => (*v, "rlh"),
+        LengthValue::Vw(v) => (*v, "vw"),
+        LengthValue::Lvw(v) => (*v, "lvw"),
+        LengthValue::Svw(v) => (*v, "svw"),
+        LengthValue::Dvw(v) => (*v, "dvw"),
+        LengthValue::Cqw(v) => (*v, "cqw"),
+        LengthValue::Vh(v) => (*v, "vh"),
+        LengthValue::Lvh(v) => (*v, "lvh"),
+        LengthValue::Svh(v) => (*v, "svh"),
+        LengthValue::Dvh(v) => (*v, "dvh"),
+        LengthValue::Cqh(v) => (*v, "cqh"),
+        LengthValue::Vi(v) => (*v, "vi"),
+        LengthValue::Svi(v) => (*v, "svi"),
+        LengthValue::Lvi(v) => (*v, "lvi"),
+        LengthValue::Dvi(v) => (*v, "dvi"),
+        LengthValue::Cqi(v) => (*v, "cqi"),
+        LengthValue::Vb(v) => (*v, "vb"),
+        LengthValue::Svb(v) => (*v, "svb"),
+        LengthValue::Lvb(v) => (*v, "lvb"),
+        LengthValue::Dvb(v) => (*v, "dvb"),
+        LengthValue::Cqb(v) => (*v, "cqb"),
+        LengthValue::Vmin(v) => (*v, "vmin"),
+        LengthValue::Svmin(v) => (*v, "svmin"),
+        LengthValue::Lvmin(v) => (*v, "lvmin"),
+        LengthValue::Dvmin(v) => (*v, "dvmin"),
+        LengthValue::Cqmin(v) => (*v, "cqmin"),
+        LengthValue::Vmax(v) => (*v, "vmax"),
+        LengthValue::Svmax(v) => (*v, "svmax"),
+        LengthValue::Lvmax(v) => (*v, "lvmax"),
+        LengthValue::Dvmax(v) => (*v, "dvmax"),
+        LengthValue::Cqmax(v) => (*v, "cqmax"),
+    };
+    crate::ast_codec::encode_scalar(py, value, unit)
+}
+
+fn decode_length(obj: &Bound<'_, PyAny>) -> PyResult<LengthValue> {
+    if let Some((value, unit)) = crate::ast_codec::scalar_parts(obj)? {
+        return Ok(match unit.as_str() {
+            "px" => LengthValue::Px(value),
+            "in" => LengthValue::In(value),
+            "cm" => LengthValue::Cm(value),
+            "mm" => LengthValue::Mm(value),
+            "q" => LengthValue::Q(value),
+            "pt" => LengthValue::Pt(value),
+            "pc" => LengthValue::Pc(value),
+            "em" => LengthValue::Em(value),
+            "rem" => LengthValue::Rem(value),
+            "ex" => LengthValue::Ex(value),
+            "rex" => LengthValue::Rex(value),
+            "ch" => LengthValue::Ch(value),
+            "rch" => LengthValue::Rch(value),
+            "cap" => LengthValue::Cap(value),
+            "rcap" => LengthValue::Rcap(value),
+            "ic" => LengthValue::Ic(value),
+            "ric" => LengthValue::Ric(value),
+            "lh" => LengthValue::Lh(value),
+            "rlh" => LengthValue::Rlh(value),
+            "vw" => LengthValue::Vw(value),
+            "lvw" => LengthValue::Lvw(value),
+            "svw" => LengthValue::Svw(value),
+            "dvw" => LengthValue::Dvw(value),
+            "cqw" => LengthValue::Cqw(value),
+            "vh" => LengthValue::Vh(value),
+            "lvh" => LengthValue::Lvh(value),
+            "svh" => LengthValue::Svh(value),
+            "dvh" => LengthValue::Dvh(value),
+            "cqh" => LengthValue::Cqh(value),
+            "vi" => LengthValue::Vi(value),
+            "svi" => LengthValue::Svi(value),
+            "lvi" => LengthValue::Lvi(value),
+            "dvi" => LengthValue::Dvi(value),
+            "cqi" => LengthValue::Cqi(value),
+            "vb" => LengthValue::Vb(value),
+            "svb" => LengthValue::Svb(value),
+            "lvb" => LengthValue::Lvb(value),
+            "dvb" => LengthValue::Dvb(value),
+            "cqb" => LengthValue::Cqb(value),
+            "vmin" => LengthValue::Vmin(value),
+            "svmin" => LengthValue::Svmin(value),
+            "lvmin" => LengthValue::Lvmin(value),
+            "dvmin" => LengthValue::Dvmin(value),
+            "cqmin" => LengthValue::Cqmin(value),
+            "vmax" => LengthValue::Vmax(value),
+            "svmax" => LengthValue::Svmax(value),
+            "lvmax" => LengthValue::Lvmax(value),
+            "dvmax" => LengthValue::Dvmax(value),
+            "cqmax" => LengthValue::Cqmax(value),
+            _ => decode_owned(obj)?,
+        });
+    }
+    decode_owned(obj)
+}
+
+fn encode_angle<'py>(py: Python<'py>, angle: &Angle) -> PyResult<Bound<'py, PyAny>> {
+    let (value, unit) = match angle {
+        Angle::Deg(v) => (*v, "deg"),
+        Angle::Rad(v) => (*v, "rad"),
+        Angle::Grad(v) => (*v, "grad"),
+        Angle::Turn(v) => (*v, "turn"),
+    };
+    crate::ast_codec::encode_scalar(py, value, unit)
+}
+
+fn decode_angle(obj: &Bound<'_, PyAny>) -> PyResult<Angle> {
+    if let Some((value, unit)) = crate::ast_codec::scalar_parts(obj)? {
+        return Ok(match unit.as_str() {
+            "deg" => Angle::Deg(value),
+            "rad" => Angle::Rad(value),
+            "grad" => Angle::Grad(value),
+            "turn" => Angle::Turn(value),
+            _ => decode_owned(obj)?,
+        });
+    }
+    decode_owned(obj)
+}
+
+fn encode_time<'py>(py: Python<'py>, time: &Time) -> PyResult<Bound<'py, PyAny>> {
+    let (value, unit) = match time {
+        Time::Seconds(v) => (*v, "s"),
+        Time::Milliseconds(v) => (*v, "ms"),
+    };
+    crate::ast_codec::encode_scalar(py, value, unit)
+}
+
+fn decode_time(obj: &Bound<'_, PyAny>) -> PyResult<Time> {
+    if let Some((value, unit)) = crate::ast_codec::scalar_parts(obj)? {
+        return Ok(match unit.as_str() {
+            "s" | "seconds" => Time::Seconds(value),
+            "ms" | "milliseconds" => Time::Milliseconds(value),
+            _ => decode_owned(obj)?,
+        });
+    }
+    decode_owned(obj)
+}
+
+fn encode_resolution<'py>(py: Python<'py>, resolution: &Resolution) -> PyResult<Bound<'py, PyAny>> {
+    let (value, unit) = match resolution {
+        Resolution::Dpi(v) => (*v, "dpi"),
+        Resolution::Dpcm(v) => (*v, "dpcm"),
+        Resolution::Dppx(v) => (*v, "dppx"),
+    };
+    crate::ast_codec::encode_scalar(py, value, unit)
+}
+
+fn decode_resolution(obj: &Bound<'_, PyAny>) -> PyResult<Resolution> {
+    if let Some((value, unit)) = crate::ast_codec::scalar_parts(obj)? {
+        return Ok(match unit.as_str() {
+            "dpi" => Resolution::Dpi(value),
+            "dpcm" => Resolution::Dpcm(value),
+            "dppx" | "x" => Resolution::Dppx(value),
+            _ => decode_owned(obj)?,
+        });
+    }
+    decode_owned(obj)
+}
+
 fn visit_owned_leaf<T, F>(engine: &PyVisitorEngine, value: &mut T, get: F) -> PyResult<()>
 where
     T: Serialize + DeserializeOwned,
@@ -1833,7 +2155,9 @@ where
                 call_leaf(py, get(engine), item)
             })?
         } else if let Some(cb) = get(engine) {
-            call_cb(py, cb, &to_python(py, value)?)?
+            let item = crate::ast_lazy::lazy_arg(py, value)?.into_any();
+            let result = call_cb(py, cb, &item)?;
+            crate::ast_lazy::finish_lazy(&item, result)?
         } else {
             None
         };
@@ -1850,12 +2174,17 @@ fn maybe_replace_image(
     stage: VisitStage,
 ) -> PyResult<()> {
     Python::attach(|py| {
+        if !wants_image(engine, stage) {
+            return Ok(());
+        }
         let result = if engine.is_composed() {
             apply_simple_composed(py, &engine.composed, image, |engine, item| {
                 call_stage_cb(py, engine.image.for_stage(stage), item)
             })?
         } else {
-            call_stage_cb(py, engine.image.for_stage(stage), &to_python(py, image)?)?
+            let item = crate::ast_lazy::lazy_arg(py, image)?.into_any();
+            let result = call_stage_cb(py, engine.image.for_stage(stage), &item)?;
+            crate::ast_lazy::finish_lazy(&item, result)?
         };
         if let Some(result) = result {
             *image = adopt(decode_ast!(&result, Image<'_>)?);
@@ -1870,6 +2199,9 @@ fn maybe_replace_supports(
     stage: VisitStage,
 ) -> PyResult<()> {
     Python::attach(|py| {
+        if !wants_supports(engine, stage) {
+            return Ok(());
+        }
         let result = if engine.is_composed() {
             apply_simple_composed(py, &engine.composed, condition, |engine, item| {
                 call_stage_cb(py, engine.supports_condition.for_stage(stage), item)
@@ -1894,23 +2226,22 @@ fn maybe_replace_stylesheet<'i, 'o>(
     stage: VisitStage,
 ) -> PyResult<()> {
     Python::attach(|py| {
+        if !wants_stylesheet(engine, stage) {
+            return Ok(());
+        }
         let result = if engine.is_composed() {
             apply_simple_composed(py, &engine.composed, stylesheet, |engine, item| {
                 call_stage_cb(py, engine.stylesheet.for_stage(stage), item)
             })?
         } else {
-            call_stage_cb(
-                py,
-                engine.stylesheet.for_stage(stage),
-                &to_python(py, stylesheet)?,
-            )?
+            let item = crate::ast_lazy::lazy_arg(py, stylesheet)?.into_any();
+            let result = call_stage_cb(py, engine.stylesheet.for_stage(stage), &item)?;
+            crate::ast_lazy::finish_lazy(&item, result)?
         };
         if let Some(result) = result {
-            if let Ok(dict) = result.cast::<PyDict>() {
-                if let Some(rules) = dict.get_item("rules")? {
-                    let decoded = decode_ast!(&rules, CssRuleList<'_, AtRule<'_>>)?;
-                    stylesheet.rules = adopt(decoded);
-                }
+            if let Some(rules) = node_get(&result, "rules") {
+                let decoded = decode_ast!(&rules, CssRuleList<'_, AtRule<'_>>)?;
+                stylesheet.rules = adopt(decoded);
             }
         }
         Ok(())
@@ -1922,7 +2253,7 @@ fn media_exit<'i>(
     media: &mut MediaList<'i>,
     i: usize,
 ) -> PyResult<()> {
-    if i >= media.media_queries.len() {
+    if i >= media.media_queries.len() || !wants_media(engine, VisitStage::Exit) {
         return Ok(());
     }
     let replacement: Option<ValueOrVec<MediaQuery<'i>>> = Python::attach(
@@ -1971,6 +2302,9 @@ fn replace_media_env(
             MediaFeatureValue::Env(env) => env,
             _ => return Ok(()),
         };
+        if !wants_tokens(engine, stage) {
+            return Ok(());
+        }
         let payload = to_python(py, env_var)?;
         let result = if engine.is_composed() {
             apply_composed_list(py, &engine.composed, payload, |engine, item| {
