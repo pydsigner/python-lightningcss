@@ -11,4 +11,11 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.28.2", features = ["extension-module", "abi3-py37"] }
 browserslist-rs = "0.19.0"
-lightningcss = { version = "1.0.0-alpha.71", features = ["browserslist"] }
+lightningcss = { version = "1.0.0-alpha.71", features = ["browserslist", "visitor", "serde", "into_owned"] }
+pythonize = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde-content = "0.1"
+serde_json = "1"
+cssparser = "0.33"
+smallvec = "1"
+static-self = "0.1"

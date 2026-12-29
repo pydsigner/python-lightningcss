@@ -70,3 +70,6 @@ docs/_build/
 
 # Pyenv
 .python-version
+
+# Benchmark Node dependencies
+benchmark/node_modules/

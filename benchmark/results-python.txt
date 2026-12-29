@@ -1,0 +1,39 @@
+environment:
+  python: 3.15.0rc2
+  platform: Linux-6.18.68-1-MANJARO-x86_64-with-glibc2.44
+  processor: 
+  lightningcss_module: /home/pydsigner/dev/python-lightningcss/.venv/lib/python3.15/site-packages/lightningcss/__init__.py
+  css_bytes_500: 48065
+  css_bytes_5000: 500568
+  repeats: 30
+  warmup: 5
+
+case                              median_ms    mean_ms     p90_ms  vs_base
+small no visitor                      0.003      0.003      0.003     1.00x
+small empty Visitor()                 0.027      0.027      0.028     8.70x
+small length noop                     0.007      0.007      0.007     2.30x
+small length mutate                   0.007      0.007      0.007     2.36x
+500 rules no visitor                  1.858      1.869      1.923     1.00x
+500 rules empty Visitor()             1.841      1.846      1.905     0.99x
+500 rules length noop                 2.802      2.831      2.933     1.51x
+500 rules length mutate               3.606      3.617      3.709     1.94x
+500 rules rule observe                1.867      1.869      1.904     1.00x
+500 rules property observe            2.074      2.092      2.148     1.12x
+500 rules combined                    4.336      4.368      4.546     2.33x
+5000 rules no visitor                19.852     20.024     20.787     1.00x
+5000 rules length mutate             37.650     37.614     38.014     1.90x
+5000 rules combined                  43.452     43.431     43.851     2.19x
+
+callback counts on 500-rule sheet: {'length': 3000, 'color': 1000, 'url': 500, 'rule': 500, 'property': 2500}
+
+per-node breakdown:
+case                                      median_ms    mean_ms     p90_ms  vs_base
+500 rules baseline                            1.645      1.648      1.671     1.00x
+500 rules length noop                         2.582      2.592      2.633     1.57x
+500 rules length mutate                       3.438      3.442      3.534     2.09x
+500 rules color identity                      1.731      1.782      1.782     1.05x
+500 rules url identity                        1.698      1.695      1.737     1.03x
+500 rules selector identity                   2.935      2.936      2.976     1.78x
+500 rules rule identity return                1.698      1.699      1.729     1.03x
+500 rules property identity return            1.911      1.916      1.949     1.16x
+500 rules stylesheet observe                  1.651      1.649      1.673     1.00x
